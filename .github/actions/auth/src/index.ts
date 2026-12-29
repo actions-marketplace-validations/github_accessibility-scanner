@@ -15,6 +15,7 @@ export default async function () {
     const username = core.getInput('username', {required: true})
     const password = core.getInput('password', {required: true})
     core.setSecret(password)
+    const ignoreHttpsErrors = core.getInput('ignore_https_errors', {required: false}).toLowerCase() === 'true'
 
     // Launch a headless browser
     browser = await playwright.chromium.launch({
@@ -27,6 +28,7 @@ export default async function () {
         username,
         password,
       },
+      ...(ignoreHttpsErrors ? {ignoreHTTPSErrors: true} : {}),
     })
     page = await context.newPage()
 
@@ -78,7 +80,9 @@ export default async function () {
         {} as Record<string, Record<string, string>>,
       ),
     }
-    core.setOutput('auth_context', JSON.stringify(authContextOutput))
+    const serializedAuthContext = JSON.stringify(authContextOutput)
+    core.setSecret(serializedAuthContext)
+    core.setOutput('auth_context', serializedAuthContext)
     core.debug("Output: 'auth_context'")
   } catch (error) {
     if (page) {

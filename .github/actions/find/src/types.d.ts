@@ -17,7 +17,10 @@ export type Finding = {
   solutionLong?: string
   screenshotId?: string
   ruleId?: string
+  originalUrl: string
 }
+
+export type FindingInput = Omit<Finding, 'originalUrl'>
 
 export type Cookie = {
   name: string
@@ -50,4 +53,5 @@ export type ColorSchemePreference = 'light' | 'dark' | 'no-preference' | null
 export type UrlConfig = {
   url: string
   excludeSelectors?: string[]
+  waitForSelectors?: string[]
 }

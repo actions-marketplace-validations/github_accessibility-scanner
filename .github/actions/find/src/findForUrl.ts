@@ -1,4 +1,11 @@
-import type {ColorSchemePreference, Finding, FindingCategory, ReducedMotionPreference, UrlConfig} from './types.d.js'
+import type {
+  ColorSchemePreference,
+  Finding,
+  FindingCategory,
+  FindingInput,
+  ReducedMotionPreference,
+  UrlConfig,
+} from './types.d.js'
 import {AxeBuilder} from '@axe-core/playwright'
 import {accesslintAudit} from '@accesslint/playwright'
 import playwright from 'playwright'
@@ -8,14 +15,17 @@ import {loadPlugins, invokePlugin} from './pluginManager/index.js'
 import {getScansContext} from './scansContextProvider.js'
 import * as core from '@actions/core'
 
+const SELECTOR_WAIT_TIMEOUT = 30000
+
 export async function findForUrl(
   urlConfig: UrlConfig,
   authContext?: AuthContext,
   includeScreenshots: boolean = false,
   reducedMotion?: ReducedMotionPreference,
   colorScheme?: ColorSchemePreference,
+  ignoreHttpsErrors: boolean = false,
 ): Promise<Finding[]> {
-  const {url, excludeSelectors} = urlConfig
+  const {url, excludeSelectors, waitForSelectors} = urlConfig
   const browser = await playwright.chromium.launch({
     headless: true,
     executablePath: process.env.CI ? '/usr/bin/google-chrome' : undefined,
@@ -24,52 +34,65 @@ export async function findForUrl(
     ...(authContext?.toPlaywrightBrowserContextOptions() ?? {}),
     ...(reducedMotion ? {reducedMotion} : {}),
     ...(colorScheme ? {colorScheme} : {}),
+    ...(ignoreHttpsErrors ? {ignoreHTTPSErrors: true} : {}),
   }
-  const context = await browser.newContext(contextOptions)
-  const page = await context.newPage()
-  await page.goto(url)
-
-  const findings: Finding[] = []
-  const addFinding = async (findingData: Finding) => {
-    let screenshotId
-    if (includeScreenshots) {
-      screenshotId = await generateScreenshots(page)
-    }
-    findings.push({...findingData, screenshotId})
-  }
-
+  let context: playwright.BrowserContext | undefined
   try {
-    const scansContext = getScansContext()
+    context = await browser.newContext(contextOptions)
+    const page = await context.newPage()
+    await page.goto(url)
+    await Promise.all(
+      (waitForSelectors ?? []).map(selector =>
+        page.locator(selector).waitFor({state: 'visible', timeout: SELECTOR_WAIT_TIMEOUT}),
+      ),
+    )
 
-    if (scansContext.shouldRunPlugins) {
-      const plugins = await loadPlugins()
-      for (const plugin of plugins) {
-        if (scansContext.scansToPerform.includes(plugin.name)) {
-          core.info(`Running plugin: ${plugin.name}`)
-          await invokePlugin({
-            plugin,
-            page,
-            addFinding,
-          })
-        } else {
-          core.info(`Skipping plugin ${plugin.name} because it is not included in the 'scans' input`)
+    const findings: Finding[] = []
+    const addFinding = async (findingData: FindingInput) => {
+      let screenshotId
+      if (includeScreenshots) {
+        screenshotId = await generateScreenshots(page)
+      }
+      findings.push({...findingData, screenshotId, originalUrl: url})
+    }
+
+    try {
+      const scansContext = getScansContext()
+
+      if (scansContext.shouldRunPlugins) {
+        const plugins = await loadPlugins()
+        for (const plugin of plugins) {
+          if (scansContext.scansToPerform.includes(plugin.name)) {
+            core.info(`Running plugin: ${plugin.name}`)
+            await invokePlugin({
+              plugin,
+              page,
+              addFinding,
+            })
+          } else {
+            core.info(`Skipping plugin ${plugin.name} because it is not included in the 'scans' input`)
+          }
         }
       }
-    }
 
-    if (scansContext.shouldPerformAxeScan) {
-      await runAxeScan({page, addFinding, excludeSelectors})
-    }
+      if (scansContext.shouldPerformAxeScan) {
+        await runAxeScan({page, addFinding, excludeSelectors})
+      }
 
-    if (scansContext.shouldPerformAccesslintScan) {
-      await runAccesslintScan({page, addFinding})
+      if (scansContext.shouldPerformAccesslintScan) {
+        await runAccesslintScan({page, addFinding})
+      }
+    } catch (e) {
+      core.error(`Error during accessibility scan: ${e}`)
     }
-  } catch (e) {
-    core.error(`Error during accessibility scan: ${e}`)
+    return findings
+  } finally {
+    try {
+      await context?.close()
+    } finally {
+      await browser.close()
+    }
   }
-  await context.close()
-  await browser.close()
-  return findings
 }
 
 async function runAxeScan({
@@ -78,7 +101,7 @@ async function runAxeScan({
   excludeSelectors,
 }: {
   page: playwright.Page
-  addFinding: (findingData: Finding, options?: {includeScreenshots?: boolean}) => Promise<void>
+  addFinding: (findingData: FindingInput, options?: {includeScreenshots?: boolean}) => Promise<void>
   excludeSelectors?: string[]
 }) {
   const url = page.url()
@@ -115,7 +138,7 @@ async function runAccesslintScan({
   addFinding,
 }: {
   page: playwright.Page
-  addFinding: (findingData: Finding, options?: {includeScreenshots?: boolean}) => Promise<void>
+  addFinding: (findingData: FindingInput, options?: {includeScreenshots?: boolean}) => Promise<void>
 }) {
   const url = page.url()
   core.info(`Scanning ${url} with AccessLint`)
